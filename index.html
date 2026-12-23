@@ -268,15 +268,49 @@
         });
     }
 
-    function syntaxHighlight(obj) {
-        let jsonString = JSON.stringify(obj, null, 2);
-        let escaped = escapeHtml(jsonString);
-        escaped = escaped.replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*")(\s*:)/g, '<span class="json-key">$1</span>$3');
-        escaped = escaped.replace(/:(\s*)("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*")/g, ':$1<span class="json-string">$2</span>');
-        escaped = escaped.replace(/:\s*(-?\d+\.?\d*([eE][+-]?\d+)?)/g, ': <span class="json-number">$1</span>');
-        escaped = escaped.replace(/:\s*(true|false)\b/g, ': <span class="json-boolean">$1</span>');
-        escaped = escaped.replace(/:\s*(null)\b/g, ': <span class="json-null">$1</span>');
-        return escaped;
+    // Validate with the native parser, but retain original tokens so large
+    // integers, exponents, escapes and duplicate object keys survive edits.
+    function formatJson(raw) {
+        JSON.parse(raw);
+        const tokens = raw.match(/"(?:\\.|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g);
+        let depth = 0;
+        let pretty = '';
+        const newline = () => '\n' + '  '.repeat(depth);
+        for (const [i, token] of tokens.entries()) {
+            if (token === '{' || token === '[') {
+                pretty += token;
+                if (tokens[i + 1] !== '}' && tokens[i + 1] !== ']') {
+                    depth++;
+                    pretty += newline();
+                }
+            } else if (token === '}' || token === ']') {
+                if (tokens[i - 1] !== '{' && tokens[i - 1] !== '[') {
+                    depth--;
+                    pretty += newline();
+                }
+                pretty += token;
+            } else if (token === ',') {
+                pretty += ',' + newline();
+            } else {
+                pretty += token === ':' ? ': ' : token;
+            }
+        }
+        return {pretty, compact: tokens.join('')};
+    }
+
+    function syntaxHighlight(pretty) {
+        return escapeHtml(pretty).replace(/"(?:\\.|[^"\\])*"|true|false|null|[-\d.eE+]+/g,
+            (token, offset, source) => {
+                let type = 'number';
+                if (token.startsWith('"')) {
+                    type = source[offset + token.length] === ':' ? 'key' : 'string';
+                } else if (token === 'null') {
+                    type = 'null';
+                } else if (token === 'true' || token === 'false') {
+                    type = 'boolean';
+                }
+                return '<span class="json-' + type + '">' + token + '</span>';
+            });
     }
 
     function showToast(msg, duration = 1500) {
@@ -308,35 +342,18 @@
     }
 
     function copyFormattedJson() {
-        const rawInput = textarea.value;
-        let textToCopy = '';
-        
+        let textToCopy;
         try {
-            if (rawInput.trim() !== '') {
-                const parsed = JSON.parse(rawInput);
-                textToCopy = JSON.stringify(parsed, null, 2);
-            } else {
-                const previewText = jsonPreview.innerText || '';
-                if (previewText.includes('无效') || previewText.includes('等待') || previewText.includes('请输入')) {
-                    showToast('⚠️ 没有可复制的内容', 1500);
-                    return;
-                }
-                textToCopy = previewText;
-            }
-        } catch(e) {
-            const previewText = jsonPreview.innerText || '';
-            if (previewText.includes('无效') || previewText.includes('等待')) {
-                showToast('⚠️ 没有有效的 JSON 可复制', 1500);
-                return;
-            }
-            textToCopy = previewText;
-        }
-        
-        if (!textToCopy || textToCopy.trim() === '' || textToCopy.includes('无效')) {
-            showToast('⚠️ 没有可复制的内容', 1500);
+            textToCopy = formatJson(textarea.value).pretty;
+        } catch {
+            showToast('⚠️ 没有有效的 JSON 可复制', 1500);
             return;
         }
-        
+        if (!navigator.clipboard?.writeText) {
+            showToast('❌ 复制失败，请手动选择', 1500);
+            return;
+        }
+
         navigator.clipboard.writeText(textToCopy).then(() => {
             showToast('✅ 已复制 JSON 到剪贴板', 1500);
             const originalText = copyResultBtn.innerHTML;
@@ -349,52 +366,28 @@
         });
     }
 
-    function displaySuccess(parsed) {
-        jsonPreview.innerHTML = syntaxHighlight(parsed);
-        statusBadge.className = 'valid-status';
-        statusBadge.innerHTML = '✅ JSON 有效';
-        errorContainer.style.display = 'none';
-        const len = JSON.stringify(parsed).length;
-        statsInfo.innerHTML = `📊 ${len} 字符`;
-    }
-
-    function displayError(msg) {
-        jsonPreview.innerHTML = '❌ 无效的 JSON 格式\n\n错误信息：\n' + msg;
-        statusBadge.className = 'invalid-status';
-        statusBadge.innerHTML = '❌ JSON 无效';
-        errorContainer.style.display = 'block';
-        errorContainer.innerHTML = `解析错误: ${msg}`;
-        statsInfo.innerHTML = '';
-    }
-
-    function parseAndRender() {
-        const raw = textarea.value;
-        if (raw.trim() === '') {
-            jsonPreview.innerHTML = '// 请输入 JSON 数据';
-            statusBadge.className = 'neutral-status';
-            statusBadge.innerHTML = '⚪ 等待解析';
-            errorContainer.style.display = 'none';
+    function parseAndRender(mode = 'preview') {
+        if (!textarea.value.trim()) {
+            clearAll();
             return;
         }
         try {
-            const parsed = JSON.parse(raw);
-            displaySuccess(parsed);
+            const {pretty, compact} = formatJson(textarea.value);
+            if (mode === 'pretty') textarea.value = pretty;
+            if (mode === 'compact') textarea.value = compact;
+            jsonPreview.innerHTML = syntaxHighlight(pretty);
+            statusBadge.className = 'valid-status';
+            statusBadge.textContent = '✅ JSON 有效';
+            errorContainer.style.display = 'none';
+            statsInfo.textContent = '📊 ' + compact.length + ' 字符';
+            if (mode === 'compact') showToast('⚡ 已压缩为紧凑格式', 1000);
         } catch (err) {
-            displayError(err.message);
-        }
-    }
-
-    function compressAndUpdate() {
-        const raw = textarea.value;
-        if (raw.trim() === '') return;
-        try {
-            const parsed = JSON.parse(raw);
-            const compact = JSON.stringify(parsed);
-            textarea.value = compact;
-            displaySuccess(parsed);
-            showToast('⚡ 已压缩为紧凑格式', 1000);
-        } catch (err) {
-            displayError(err.message);
+            jsonPreview.textContent = '❌ 无效的 JSON 格式\n\n错误信息：\n' + err.message;
+            statusBadge.className = 'invalid-status';
+            statusBadge.textContent = '❌ JSON 无效';
+            errorContainer.style.display = 'block';
+            errorContainer.textContent = '解析错误: ' + err.message;
+            statsInfo.textContent = '';
         }
     }
 
@@ -420,20 +413,8 @@
         showToast('✨ 示例数据已加载', 1000);
     }
 
-    parseBtn.addEventListener('click', () => {
-        const raw = textarea.value;
-        if (raw.trim() === '') return;
-        try {
-            const parsed = JSON.parse(raw);
-            const pretty = JSON.stringify(parsed, null, 2);
-            textarea.value = pretty;
-            displaySuccess(parsed);
-        } catch (err) {
-            displayError(err.message);
-        }
-    });
-    
-    compressBtn.addEventListener('click', compressAndUpdate);
+    parseBtn.addEventListener('click', () => parseAndRender('pretty'));
+    compressBtn.addEventListener('click', () => parseAndRender('compact'));
     clearBtn.addEventListener('click', clearAll);
     sampleBtn.addEventListener('click', loadSample);
     
