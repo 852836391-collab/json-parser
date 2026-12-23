@@ -342,10 +342,9 @@
     }
 
     function copyFormattedJson() {
-        let textToCopy;
-        try {
-            textToCopy = formatJson(textarea.value).pretty;
-        } catch {
+        // Refresh the visible result and copy exactly the string that was rendered.
+        const textToCopy = parseAndRender();
+        if (textToCopy === null) {
             showToast('⚠️ 没有有效的 JSON 可复制', 1500);
             return;
         }
@@ -369,7 +368,7 @@
     function parseAndRender(mode = 'preview') {
         if (!textarea.value.trim()) {
             clearAll();
-            return;
+            return null;
         }
         try {
             const {pretty, compact} = formatJson(textarea.value);
@@ -381,6 +380,7 @@
             errorContainer.style.display = 'none';
             statsInfo.textContent = '📊 ' + compact.length + ' 字符';
             if (mode === 'compact') showToast('⚡ 已压缩为紧凑格式', 1000);
+            return pretty;
         } catch (err) {
             jsonPreview.textContent = '❌ 无效的 JSON 格式\n\n错误信息：\n' + err.message;
             statusBadge.className = 'invalid-status';
@@ -388,16 +388,21 @@
             errorContainer.style.display = 'block';
             errorContainer.textContent = '解析错误: ' + err.message;
             statsInfo.textContent = '';
+            return null;
         }
+    }
+
+    function resetPreview(message) {
+        jsonPreview.textContent = message;
+        statusBadge.className = 'neutral-status';
+        statusBadge.innerHTML = '⚪ 等待解析';
+        errorContainer.style.display = 'none';
+        statsInfo.textContent = '';
     }
 
     function clearAll() {
         textarea.value = '';
-        jsonPreview.innerHTML = '// 已清空，输入 JSON 后点击解析';
-        statusBadge.className = 'neutral-status';
-        statusBadge.innerHTML = '⚪ 等待解析';
-        errorContainer.style.display = 'none';
-        statsInfo.innerHTML = '';
+        resetPreview('// 已清空，输入 JSON 后点击解析');
     }
 
     function loadSample() {
@@ -422,6 +427,11 @@
         copyResultBtn.addEventListener('click', copyFormattedJson);
     }
     
+    // Editing invalidates the previous preview without reformatting the editor.
+    textarea.addEventListener('input', () => {
+        resetPreview('// 内容已更改，点击「解析 & 格式化」或「复制结果」');
+    });
+
     textarea.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
             e.preventDefault();
